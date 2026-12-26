@@ -36,13 +36,35 @@ spec:
         {{- if and .Values.serverBlock (not .Values.existingServerBlockConfigmap) }}
         checksum/server-block-configuration: {{ include (print $.Template.BasePath "/server-block-configmap.yaml") . | sha256sum }}
         {{- end }}
+        {{- if .Values.existingServerBlockConfigmap }}
+        {{- $existingCM := lookup "v1" "ConfigMap" (include "common.names.namespace" .) .Values.existingServerBlockConfigmap }}
+        {{- if $existingCM }}
+        checksum/server-block-configuration: {{ $existingCM.data | toYaml | sha256sum }}
+        {{- end }}
+        {{- end }}
+        {{- if and .Values.streamServerBlock (not .Values.existingStreamServerBlockConfigmap) }}
+        checksum/stream-server-block-configuration: {{ include (print $.Template.BasePath "/stream-server-block-configmap.yaml") . | sha256sum }}
+        {{- end }}
+        {{- if .Values.existingStreamServerBlockConfigmap }}
+        {{- $existingStreamCM := lookup "v1" "ConfigMap" (include "common.names.namespace" .) .Values.existingStreamServerBlockConfigmap }}
+        {{- if $existingStreamCM }}
+        checksum/stream-server-block-configuration: {{ $existingStreamCM.data | toYaml | sha256sum }}
+        {{- end }}
+        {{- end }}
+        {{- if or .Values.contextIncludes.main .Values.contextIncludes.events .Values.contextIncludes.http }}
+        checksum/context-includes-configuration: {{ include (print $.Template.BasePath "/context-includes-configmap.yaml") . | sha256sum }}
+        {{- end }}
     spec:
       {{- include "nginx.imagePullSecrets" . | nindent 6 }}
       shareProcessNamespace: {{ .Values.sidecarSingleProcessNamespace }}
       serviceAccountName: {{ template "nginx.serviceAccountName" . }}
       automountServiceAccountToken: {{ .Values.automountServiceAccountToken }}
+      enableServiceLinks: {{ .Values.enableServiceLinks }}
       {{- if .Values.hostAliases }}
       hostAliases: {{- include "common.tplvalues.render" (dict "value" .Values.hostAliases "context" $) | nindent 8 }}
+      {{- end }}
+      {{- if .Values.runtimeClassName }}
+      runtimeClassName: {{ .Values.runtimeClassName }}
       {{- end }}
       {{- if .Values.affinity }}
       affinity: {{- include "common.tplvalues.render" (dict "value" .Values.affinity "context" $) | nindent 8 }}
@@ -53,6 +75,12 @@ spec:
         nodeAffinity: {{- include "common.affinities.nodes" (dict "type" .Values.nodeAffinityPreset.type "key" .Values.nodeAffinityPreset.key "values" .Values.nodeAffinityPreset.values) | nindent 10 }}
       {{- end }}
       hostNetwork: {{ .Values.hostNetwork }}
+      {{- if .Values.dnsPolicy  }}
+      dnsPolicy: {{ .Values.dnsPolicy }}
+      {{- end }}
+      {{- if .Values.dnsConfig }}
+      dnsConfig: {{- include "common.tplvalues.render" (dict "value" .Values.dnsConfig "context" $) | nindent 8 }}
+      {{- end }}
       hostIPC: {{ .Values.hostIPC }}
       {{- if .Values.priorityClassName }}
       priorityClassName: {{ .Values.priorityClassName | quote }}
@@ -75,7 +103,10 @@ spec:
       {{- if .Values.terminationGracePeriodSeconds }}
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       {{- end }}
+      {{- if or .Values.initContainers (and .Values.enableDefaultInitContainers (or .Values.containerSecurityContext.readOnlyRootFilesystem .Values.cloneStaticSiteFromGit.enabled)) }}
       initContainers:
+        {{- if .Values.enableDefaultInitContainers }}
+        {{- if .Values.containerSecurityContext.readOnlyRootFilesystem }}
         - name: preserve-logs-symlinks
           image: {{ include "nginx.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
@@ -86,6 +117,11 @@ spec:
           resources: {{- toYaml .Values.resources | nindent 12 }}
           {{- else if ne .Values.resourcesPreset "none" }}
           resources: {{- include "common.resources.preset" (dict "type" .Values.resourcesPreset) | nindent 12 }}
+          {{- end }}
+          {{- if include "common.fips.enabled" . }}
+          env:
+            - name: OPENSSL_FIPS
+              value: {{ include "common.fips.config" (dict "tech" "openssl" "fips" .Values.fips "global" .Values.global) | quote }}
           {{- end }}
           command:
             - /bin/bash
@@ -101,7 +137,7 @@ spec:
           volumeMounts:
             - name: empty-dir
               mountPath: /emptydir
-      {{- if or .Values.cloneStaticSiteFromGit.enabled .Values.initContainers }}
+        {{- end }}
         {{- if .Values.cloneStaticSiteFromGit.enabled }}
         - name: git-clone-repository
           image: {{ include "nginx.cloneStaticSiteFromGit.image" . }}
@@ -117,11 +153,16 @@ spec:
             - -ec
             - |
               [[ -f "/opt/bitnami/scripts/git/entrypoint.sh" ]] && source "/opt/bitnami/scripts/git/entrypoint.sh"
-              git clone {{ .Values.cloneStaticSiteFromGit.repository }} --branch {{ .Values.cloneStaticSiteFromGit.branch }} /tmp/app
-              [[ "$?" -eq 0 ]] && shopt -s dotglob && rm -rf /app/* && mv /tmp/app/* /app/
+              git clone {{ .Values.cloneStaticSiteFromGit.repository }} --branch {{ .Values.cloneStaticSiteFromGit.branch }} --separate-git-dir /git-data/repo /tmp/app
+              [[ "$?" -eq 0 ]] && shopt -s dotglob && rm -rf /app/* && mv /tmp/app/* /app/ && rm -f /app/.git
           {{- end }}
           {{- if .Values.cloneStaticSiteFromGit.gitClone.args }}
           args: {{- include "common.tplvalues.render" (dict "value" .Values.cloneStaticSiteFromGit.gitClone.args "context" $) | nindent 12 }}
+          {{- end }}
+          {{- if .Values.cloneStaticSiteFromGit.gitSync.resources }}
+          resources: {{- toYaml .Values.cloneStaticSiteFromGit.gitSync.resources | nindent 12 }}
+          {{- else if ne .Values.cloneStaticSiteFromGit.gitSync.resourcesPreset "none" }}
+          resources: {{- include "common.resources.preset" (dict "type" .Values.cloneStaticSiteFromGit.gitSync.resourcesPreset) | nindent 12 }}
           {{- end }}
           volumeMounts:
             - name: empty-dir
@@ -135,17 +176,26 @@ spec:
               subPath: ssh-dir
             - name: staticsite
               mountPath: /app
+            - name: gitdata
+              mountPath: /git-data
             {{- if .Values.cloneStaticSiteFromGit.extraVolumeMounts }}
             {{- include "common.tplvalues.render" (dict "value" .Values.cloneStaticSiteFromGit.extraVolumeMounts "context" $) | nindent 12 }}
             {{- end }}
-          {{- if .Values.cloneStaticSiteFromGit.extraEnvVars }}
-          env: {{- include "common.tplvalues.render" (dict "value" .Values.cloneStaticSiteFromGit.extraEnvVars "context" $) | nindent 12 }}
-          {{- end }}
+
+          env:
+            {{- if include "common.fips.enabled" . }}
+            - name: OPENSSL_FIPS
+              value: {{ include "common.fips.config" (dict "tech" "openssl" "fips" .Values.cloneStaticSiteFromGit.fips "global" .Values.global) | quote }}
+            {{- end }}
+            {{- if .Values.cloneStaticSiteFromGit.extraEnvVars }}
+            {{- include "common.tplvalues.render" (dict "value" .Values.cloneStaticSiteFromGit.extraEnvVars "context" $) | nindent 12 }}
+            {{- end }}
           {{- if .Values.cloneStaticSiteFromGit.extraEnvVarsSecret }}
           envFrom:
             - secretRef:
                 name: {{ include "common.tplvalues.render" (dict "value" .Values.cloneStaticSiteFromGit.extraEnvVarsSecret "context" $) }}
           {{- end }}
+        {{- end }}
         {{- end }}
         {{- if .Values.initContainers }}
         {{- include "common.tplvalues.render" (dict "value" .Values.initContainers "context" $) | nindent 8 }}
@@ -168,7 +218,7 @@ spec:
             - |
               [[ -f "/opt/bitnami/scripts/git/entrypoint.sh" ]] && source "/opt/bitnami/scripts/git/entrypoint.sh"
               while true; do
-                  cd /app && git -c safe.directory=/app pull origin {{ .Values.cloneStaticSiteFromGit.branch }}
+                  git --git-dir=/git-data/repo --work-tree=/app -c safe.directory=/app pull origin {{ .Values.cloneStaticSiteFromGit.branch }}
                   sleep {{ .Values.cloneStaticSiteFromGit.interval }}
               done
           {{- end }}
@@ -192,12 +242,19 @@ spec:
               subPath: ssh-dir
             - name: staticsite
               mountPath: /app
+            - name: gitdata
+              mountPath: /git-data
             {{- if .Values.cloneStaticSiteFromGit.extraVolumeMounts }}
             {{- include "common.tplvalues.render" (dict "value" .Values.cloneStaticSiteFromGit.extraVolumeMounts "context" $) | nindent 12 }}
             {{- end }}
-          {{- if .Values.cloneStaticSiteFromGit.extraEnvVars }}
-          env: {{- include "common.tplvalues.render" (dict "value" .Values.cloneStaticSiteFromGit.extraEnvVars "context" $) | nindent 12 }}
-          {{- end }}
+          env:
+            {{- if include "common.fips.enabled" . }}
+            - name: OPENSSL_FIPS
+              value: {{ include "common.fips.config" (dict "tech" "openssl" "fips" .Values.cloneStaticSiteFromGit.fips "global" .Values.global) | quote }}
+            {{- end }}
+            {{- if .Values.cloneStaticSiteFromGit.extraEnvVars }}
+            {{- include "common.tplvalues.render" (dict "value" .Values.cloneStaticSiteFromGit.extraEnvVars "context" $) | nindent 12 }}
+            {{- end }}
           {{- if .Values.cloneStaticSiteFromGit.extraEnvVarsSecret }}
           envFrom:
             - secretRef:
@@ -230,9 +287,17 @@ spec:
             - name: NGINX_HTTP_PORT_NUMBER
               value: {{ .Values.containerPorts.http | quote }}
             {{- end }}
+            {{- if include "common.fips.enabled" . }}
+            - name: OPENSSL_FIPS
+              value: {{ include "common.fips.config" (dict "tech" "openssl" "fips" .Values.fips "global" .Values.global) | quote }}
+            {{- end }}
             {{- if .Values.containerPorts.https }}
             - name: NGINX_HTTPS_PORT_NUMBER
               value: {{ .Values.containerPorts.https | quote }}
+            {{- end }}
+            {{- if or .Values.streamServerBlock .Values.existingStreamServerBlockConfigmap }}
+            - name: NGINX_ENABLE_STREAM
+              value: "true"
             {{- end }}
             {{- if .Values.extraEnvVars }}
             {{- include "common.tplvalues.render" (dict "value" .Values.extraEnvVars "context" $) | nindent 12 }}
@@ -304,6 +369,34 @@ spec:
             - name: nginx-server-block
               mountPath: /opt/bitnami/nginx/conf/server_blocks
             {{- end }}
+            {{- if or .Values.streamServerBlock .Values.existingStreamServerBlockConfigmap }}
+            - name: nginx-stream-server-block
+              mountPath: /opt/bitnami/nginx/conf/stream_server_blocks
+            {{- end }}
+            {{- if .Values.contextIncludes.main }}
+            - name: nginx-context-main
+              mountPath: /opt/bitnami/nginx/conf/context.d/main
+            {{- end }}
+            {{- range $index, $configMap := .Values.existingContextMainConfigmaps }}
+            - name: nginx-context-main-{{ $index }}
+              mountPath: /opt/bitnami/nginx/conf/context.d/main
+            {{- end }}
+            {{- if .Values.contextIncludes.events }}
+            - name: nginx-context-events
+              mountPath: /opt/bitnami/nginx/conf/context.d/events
+            {{- end }}
+            {{- range $index, $configMap := .Values.existingContextEventsConfigmaps }}
+            - name: nginx-context-events-{{ $index }}
+              mountPath: /opt/bitnami/nginx/conf/context.d/events
+            {{- end }}
+            {{- if .Values.contextIncludes.http }}
+            - name: nginx-context-http
+              mountPath: /opt/bitnami/nginx/conf/context.d/http
+            {{- end }}
+            {{- range $index, $configMap := .Values.existingContextHttpConfigmaps }}
+            - name: nginx-context-http-{{ $index }}
+              mountPath: /opt/bitnami/nginx/conf/context.d/http
+            {{- end }}
             {{- if (include "nginx.useStaticSite" .) }}
             - name: staticsite
               mountPath: /app
@@ -339,22 +432,40 @@ spec:
           ports:
             - name: metrics
               containerPort: {{ .Values.metrics.containerPorts.metrics }}
-          livenessProbe:
+          {{- if .Values.metrics.customLivenessProbe }}
+          livenessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.metrics.customLivenessProbe "context" $) | nindent 12 }}
+          {{- else if .Values.metrics.livenessProbe.enabled }}
+          livenessProbe: {{- include "common.tplvalues.render" (dict "value" (omit .Values.metrics.livenessProbe "enabled") "context" $) | nindent 12 }}
+            tcpSocket:
+              port: metrics
+          {{- end }}
+          {{- if .Values.metrics.customReadinessProbe }}
+          readinessProbe: {{- include "common.tplvalues.render" (dict "value" .Values.metrics.customReadinessProbe "context" $) | nindent 12 }}
+          {{- else if .Values.metrics.readinessProbe.enabled }}
+          readinessProbe: {{- include "common.tplvalues.render" (dict "value" (omit .Values.metrics.readinessProbe "enabled") "context" $) | nindent 12 }}
             httpGet:
               path: /metrics
               port: metrics
-            initialDelaySeconds: 15
-            timeoutSeconds: 5
-          readinessProbe:
+          {{- end }}
+          {{- if .Values.metrics.customStartupProbe }}
+          startupProbe: {{- include "common.tplvalues.render" (dict "value" .Values.metrics.customStartupProbe "context" $) | nindent 12 }}
+          {{- else if .Values.metrics.startupProbe.enabled }}
+          startupProbe: {{- include "common.tplvalues.render" (dict "value" (omit .Values.metrics.startupProbe "enabled") "context" $) | nindent 12 }}
             httpGet:
               path: /metrics
               port: metrics
-            initialDelaySeconds: 5
-            timeoutSeconds: 1
+          {{- end }}
           {{- if .Values.metrics.resources }}
           resources: {{- toYaml .Values.metrics.resources | nindent 12 }}
           {{- else if ne .Values.metrics.resourcesPreset "none" }}
           resources: {{- include "common.resources.preset" (dict "type" .Values.metrics.resourcesPreset) | nindent 12 }}
+          {{- end }}
+          {{- if include "common.fips.enabled" . }}
+          env:
+            - name: OPENSSL_FIPS
+              value: {{ include "common.fips.config" (dict "tech" "openssl" "fips" .Values.metrics.fips "global" .Values.global) | quote }}
+            - name: GODEBUG
+              value: {{ include "common.fips.config" (dict "tech" "golang" "fips" .Values.metrics.fips "global" .Values.global) | quote }}
           {{- end }}
         {{- end }}
         {{- if .Values.sidecars }}
@@ -372,9 +483,9 @@ spec:
             secretName: {{ printf "%s-tls" (include "common.names.fullname" .) }}
             items:
               - key: tls.crt
-                path: server.crt
+                path: tls.crt
               - key: tls.key
-                path: server.key
+                path: tls.key
             {{- end }}
         {{- end }}
         {{- if or .Values.serverBlock .Values.existingServerBlockConfigmap }}
@@ -382,9 +493,48 @@ spec:
           configMap:
             name: {{ include "nginx.serverBlockConfigmapName" . }}
         {{- end }}
+        {{- if or .Values.streamServerBlock .Values.existingStreamServerBlockConfigmap }}
+        - name: nginx-stream-server-block
+          configMap:
+            name: {{ include "nginx.streamServerBlockConfigmapName" . }}
+        {{- end }}
+        {{- if .Values.contextIncludes.main }}
+        - name: nginx-context-main
+          configMap:
+            name: {{ printf "%s-context-main" (include "common.names.fullname" .) }}
+        {{- end }}
+        {{- range $index, $configMap := .Values.existingContextMainConfigmaps }}
+        - name: nginx-context-main-{{ $index }}
+          configMap:
+            name: {{ printf "%s" (tpl $configMap $) }}
+        {{- end }}
+        {{- if .Values.contextIncludes.events }}
+        - name: nginx-context-events
+          configMap:
+            name: {{ printf "%s-context-events" (include "common.names.fullname" .) }}
+        {{- end }}
+        {{- range $index, $configMap := .Values.existingContextEventsConfigmaps }}
+        - name: nginx-context-events-{{ $index }}
+          configMap:
+            name: {{ printf "%s" (tpl $configMap $) }}
+        {{- end }}
+        {{- if .Values.contextIncludes.http }}
+        - name: nginx-context-http
+          configMap:
+            name: {{ printf "%s-context-http" (include "common.names.fullname" .) }}
+        {{- end }}
+        {{- range $index, $configMap := .Values.existingContextHttpConfigmaps }}
+        - name: nginx-context-http-{{ $index }}
+          configMap:
+            name: {{ printf "%s" (tpl $configMap $) }}
+        {{- end }}
         {{- if (include "nginx.useStaticSite" .) }}
         - name: staticsite
           {{- include "nginx.staticSiteVolume" . | nindent 10 }}
+        {{- if .Values.cloneStaticSiteFromGit.enabled }}
+        - name: gitdata
+          emptyDir: {}
+        {{- end }}
         {{- end }}
         {{- if .Values.extraVolumes }}
         {{- include "common.tplvalues.render" ( dict "value" .Values.extraVolumes "context" $) | nindent 8 }}

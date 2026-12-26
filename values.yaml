@@ -8,6 +8,7 @@
 
 ## @param global.imageRegistry Global Docker image registry
 ## @param global.imagePullSecrets Global Docker registry secret names as an array
+## @param global.defaultFips Default value for the FIPS configuration (allowed values: '', restricted, relaxed, off). Can be overridden by the 'fips' object
 ##
 global:
   imageRegistry: ""
@@ -16,6 +17,12 @@ global:
   ##   - myRegistryKeySecretName
   ##
   imagePullSecrets: []
+  ## Security parameters
+  ##
+  security:
+    ## @param global.security.allowInsecureImages Allows skipping image verification
+    ##
+    allowInsecureImages: false
   ## Compatibility adaptations for Kubernetes platforms
   ##
   compatibility:
@@ -25,6 +32,13 @@ global:
       ## @param global.compatibility.openshift.adaptSecurityContext Adapt the securityContext sections of the deployment to make them compatible with Openshift restricted-v2 SCC: remove runAsUser, runAsGroup and fsGroup and let the platform use their allowed default IDs. Possible values: auto (apply if the detected running cluster is Openshift), force (perform the adaptation always), disabled (do not perform adaptation)
       ##
       adaptSecurityContext: auto
+  ##  Configure FIPS mode: '', 'restricted', 'relaxed', 'off'
+  ##
+  defaultFips: restricted
+  ## @param global.clusterDomain Kubernetes cluster domain
+  ##
+  clusterDomain: cluster.local
+
 ## @section Common parameters
 
 ## @param nameOverride String to partially override nginx.fullname template (will maintain the release name)
@@ -78,12 +92,11 @@ diagnosticMode:
 ## @param image.debug Set to true if you would like to see extra information on logs
 ##
 image:
-  registry: docker.io
+  registry: registry-1.docker.io
   repository: bitnami/nginx
-  tag: 1.27.0-debian-12-r0
+  tag: latest
   digest: ""
   ## Specify a imagePullPolicy
-  ## Defaults to 'Always' if image tag is 'latest', else set to 'IfNotPresent'
   ## ref: https://kubernetes.io/docs/concepts/containers/images/#pre-pulled-images
   ##
   pullPolicy: IfNotPresent
@@ -98,6 +111,9 @@ image:
   ## Set to true if you would like to see extra information on logs
   ##
   debug: false
+## @param enableDefaultInitContainers If set to false, disable all init containers except user-defined at `initContainer`.
+##
+enableDefaultInitContainers: true
 ## @param automountServiceAccountToken Mount Service Account token in pod
 ##
 automountServiceAccountToken: false
@@ -132,6 +148,9 @@ replicaCount: 1
 ## @param revisionHistoryLimit The number of old history to retain to allow rollback
 ##
 revisionHistoryLimit: 10
+## @param enableServiceLinks Whether information about services should be injected into pod's environment variable
+##
+enableServiceLinks: true
 ## @param updateStrategy.type NGINX deployment strategy type
 ## @param updateStrategy.rollingUpdate NGINX deployment rolling update configuration parameters
 ## ref: https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#strategy
@@ -185,6 +204,28 @@ hostNetwork: false
 ## @param hostIPC Specify if host IPC should be enabled for NGINX pod
 ##
 hostIPC: false
+## DNS-Pod services
+## Ref: https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/
+## @param dnsPolicy Specifies the DNS policy for the NGINX pod
+## DNS policies can be set on a per-Pod basis. Currently Kubernetes supports the following Pod-specific DNS policies.
+## Available options: Default, ClusterFirst, ClusterFirstWithHostNet, None
+## Ref: https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-s-dns-policy
+dnsPolicy: ""
+## @param dnsConfig  Allows users more control on the DNS settings for a Pod. Required if `dnsPolicy` is set to `None`
+## The dnsConfig field is optional and it can work with any dnsPolicy settings.
+## Ref: https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config
+## E.g.
+## dnsConfig:
+##   nameservers:
+##     - 192.0.2.1 # this is an example
+##   searches:
+##     - ns1.svc.cluster-domain.example
+##     - my.dns.search.suffix
+##   options:
+##     - name: ndots
+##       value: "2"
+##     - name: edns0
+dnsConfig: {}
 ## @param nodeSelector Node labels for pod assignment. Evaluated as a template.
 ## Ref: https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/
 ##
@@ -200,6 +241,10 @@ priorityClassName: ""
 ## ref: https://kubernetes.io/docs/tasks/administer-cluster/configure-multiple-schedulers/
 ##
 schedulerName: ""
+## @param runtimeClassName Name of the runtime class to be used by pod(s)
+## ref: https://kubernetes.io/docs/concepts/containers/runtime-class/
+##
+runtimeClassName: ""
 ## @param terminationGracePeriodSeconds In seconds, time the given to the NGINX pod needs to terminate gracefully
 ## ref: https://kubernetes.io/docs/concepts/workloads/pods/pod/#termination-of-pods
 ##
@@ -274,7 +319,7 @@ podSecurityContext:
 ##
 containerSecurityContext:
   enabled: true
-  seLinuxOptions: null
+  seLinuxOptions: {}
   runAsUser: 1001
   runAsGroup: 1001
   runAsNonRoot: true
@@ -292,7 +337,7 @@ containerSecurityContext:
 containerPorts:
   http: 8080
   https: 8443
-## @param extraContainerPorts Array of additional container ports for the Nginx container
+## @param extraContainerPorts Array of additional container ports for the NGINX container
 ## e.g:
 ## extraContainerPorts:
 ##   - name: grpc
@@ -320,6 +365,10 @@ resourcesPreset: "nano"
 ##     memory: 1024Mi
 ##
 resources: {}
+## @param fips.openssl Configure OpenSSL FIPS mode: '', 'restricted', 'relaxed', 'off'. If empty (""), 'global.defaultFips' would be used
+##
+fips:
+  openssl: ""
 ## NGINX containers' lifecycleHooks
 ## ref: https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/
 ## ref: https://kubernetes.io/docs/tasks/configure-pod-container/attach-handler-lifecycle-event/
@@ -484,12 +533,11 @@ cloneStaticSiteFromGit:
   ## @param cloneStaticSiteFromGit.image.pullSecrets Specify docker-registry secret names as an array
   ##
   image:
-    registry: docker.io
+    registry: registry-1.docker.io
     repository: bitnami/git
-    tag: 2.45.2-debian-12-r0
+    tag: latest
     digest: ""
     ## Specify a imagePullPolicy
-    ## Defaults to 'Always' if image tag is 'latest', else set to 'IfNotPresent'
     ## ref: https://kubernetes.io/docs/concepts/containers/images/#pre-pulled-images
     ##
     pullPolicy: IfNotPresent
@@ -510,6 +558,11 @@ cloneStaticSiteFromGit:
   ## @param cloneStaticSiteFromGit.interval Interval for sidecar container pull from the Git repository
   ##
   interval: 60
+  ## FIPS configuration
+  ## @param cloneStaticSiteFromGit.fips.openssl Configure FIPS mode for OpenSSL
+  ##
+  fips:
+    openssl: ""
   ## Additional configuration for git-clone-repository initContainer
   ##
   gitClone:
@@ -580,10 +633,54 @@ cloneStaticSiteFromGit:
 ##   }
 ##
 serverBlock: ""
+## @param streamServerBlock Custom stream server block to be added to NGINX configuration
+## streamServerBlock: |-
+##   server {
+##     listen 0.0.0.0:8080 udp;
+##     proxy_pass localhost:9000;
+##   }
+##
+streamServerBlock: ""
 ## @param existingServerBlockConfigmap ConfigMap with custom server block to be added to NGINX configuration
 ## NOTE: This will override serverBlock
 ##
 existingServerBlockConfigmap: ""
+## @param existingStreamServerBlockConfigmap ConfigMap with custom stream server block to be added to NGINX configuration
+## NOTE: This will override streamServerBlock
+##
+existingStreamServerBlockConfigmap: ""
+## Collection of NGINX context based includes
+## e.g:
+## contextIncludes:
+##   main: |
+##     load_module /opt/bitnami/nginx/modules/ngx_http_dav_module.so;
+##
+contextIncludes:
+  ## @param contextIncludes.main Custom configuration for the main context
+  ##
+  main: ""
+  ## @param contextIncludes.events Custom configuration for the events context
+  ##
+  events: ""
+  ## @param contextIncludes.http Custom configuration for the http context
+  ##
+  http: ""
+## @param existingContextMainConfigmaps List of existing ConfigMaps with custom main context configuration
+## NOTE: These will be mounted alongside contextIncludes.main
+## e.g:
+## existingContextMainConfigmaps:
+##   - "my-modules-config"
+##   - "my-main-directives-config"
+##
+existingContextMainConfigmaps: []
+## @param existingContextEventsConfigmaps List of existing ConfigMaps with custom events context configuration
+## NOTE: These will be mounted alongside contextIncludes.events
+##
+existingContextEventsConfigmaps: []
+## @param existingContextHttpConfigmaps List of existing ConfigMaps with custom http context configuration
+## NOTE: These will be mounted alongside contextIncludes.http
+##
+existingContextHttpConfigmaps: []
 ## @param staticSiteConfigmap Name of existing ConfigMap with the server static site content
 ##
 staticSiteConfigmap: ""
@@ -647,7 +744,7 @@ service:
   ## ref: https://kubernetes.io/docs/concepts/services-networking/service/#virtual-ips-and-service-proxies
   ##
   sessionAffinity: None
-  ## @param service.sessionAffinityConfig Additional settings for the sessionAffinity
+  ## @param service.sessionAffinityConfig Additional settings for the sessionAffinity. Ignored if `service.sessionAffinity` is `None`
   ## sessionAffinityConfig:
   ##   clientIP:
   ##     timeoutSeconds: 300
@@ -717,8 +814,82 @@ networkPolicy:
   ##
   ingressNSMatchLabels: {}
   ingressNSPodMatchLabels: {}
+## Gateway API HTTP routing parameters
+## ref: https://gateway-api.sigs.k8s.io/guides/http-routing/
+##
+httpRoute:
+  ## @param httpRoute.enabled Enable HTTPRoute generation for NGINX
+  ##
+  enabled: false
+  ## @param httpRoute.annotations Additional annotations for the HTTPRoute resource
+  ##
+  annotations: {}
+  ## @param httpRoute.labels Additional labels for the HTTPRoute resource
+  ##
+  labels: {}
+  ## @param httpRoute.parentRefs Gateways the HTTPRoute is attached to. If unspecified, it'll be attached to Gateway named 'gateway' in the same namespace.
+  ## e.g:
+  ## parentRefs:
+  ##   - name: my-gateway
+  ##     sectionName: http
+  ##     namespace: default
+  ##
+  parentRefs: []
+  ## @param httpRoute.hostnames [array] List of hostnames matching HTTP header
+  ##
+  hostnames:
+    - nginx.local
+  ## @param httpRoute.matches [array] List of match rules applied to the HTTPRoute for the default svc backend reference
+  ##
+  matches:
+    - path:
+        type: PathPrefix
+        value: /
+  ## @param httpRoute.filters List of filter rules applied to the HTTPRoute for the default svc backend reference
+  ##
+  filters: []
+  ## @param httpRoute.extraRules List of extra rules applied to the HTTPRoute
+  ## e.g:
+  ## extraRules:
+  ##   - matches:
+  ##       - path:
+  ##           type: PathPrefix
+  ##           value: /login
+  ##     filters:
+  ##       - type: RequestHeaderModifier
+  ##         requestHeaderModifier:
+  ##           set:
+  ##             - name: My-Overwrite-Header
+  ##               value: this-is-the-only-value
+  ##           remove:
+  ##             - User-Agent
+  ##     backendRefs:
+  ##       - name: nginx
+  ##         port: 8080
+  ##
+  extraRules: []
+## Gateway API BackendTLSPolicy parameters
+## ref: https://gateway-api.sigs.k8s.io/guides/tls/#upstream-tls
+##
+backendTLSPolicy:
+  ## @param backendTLSPolicy.enabled Enable BackendTLSPolicy generation for NGINX. Ignored if `tls.enabled` is `false`.
+  ##
+  enabled: false
+  ## @param backendTLSPolicy.annotations Additional annotations for the BackendTLSPolicy resource
+  ##
+  annotations: {}
+  ## @param backendTLSPolicy.labels Additional labels for the BackendTLSPolicy resource
+  ##
+  labels: {}
+  ## @param backendTLSPolicy.hostname SNI to connect to the backend, it must match the certificate served by the backend unless SubjectAltNames are specified.
+  ## By default, the FQDN of the backend service is used.
+  ##
+  hostname: ""
+  ## @param backendTLSPolicy.subjectAltNames List of Subject Alternative Names (SANs) to verify the backend certificate against.
+  ##
+  subjectAltNames: []
 ## Configure the ingress resource that allows you to access the
-## Nginx installation. Set up the URL
+## NGINX installation. Set up the URL
 ## ref: https://kubernetes.io/docs/concepts/services-networking/ingress/
 ##
 ingress:
@@ -737,7 +908,7 @@ ingress:
   ## @param ingress.hostname Default host for the ingress resource
   ##
   hostname: nginx.local
-  ## @param ingress.path The Path to Nginx. You may need to set this to '/*' in order to use this with ALB ingress controllers.
+  ## @param ingress.path The Path to NGINX. You may need to set this to '/*' in order to use this with ALB ingress controllers.
   ##
   path: /
   ## @param ingress.annotations Additional annotations for the Ingress resource. To enable certificate autogeneration, place here your cert-manager annotations.
@@ -914,9 +1085,9 @@ metrics:
   ## @param metrics.image.pullSecrets Specify docker-registry secret names as an array
   ##
   image:
-    registry: docker.io
+    registry: registry-1.docker.io
     repository: bitnami/nginx-exporter
-    tag: 1.2.0-debian-12-r1
+    tag: latest
     digest: ""
     pullPolicy: IfNotPresent
     ## Optionally specify an array of imagePullSecrets.
@@ -951,11 +1122,27 @@ metrics:
   ## @param metrics.securityContext.enabled Enabled NGINX Exporter containers' Security Context
   ## @param metrics.securityContext.seLinuxOptions [object,nullable] Set SELinux options in container
   ## @param metrics.securityContext.runAsUser Set NGINX Exporter container's Security Context runAsUser
+  ## @param metrics.securityContext.runAsGroup Set NGINX Exporter container's Security Context runAsGroup
+  ## @param metrics.securityContext.runAsNonRoot Set NGINX Exporter container's Security Context runAsNonRoot
+  ## @param metrics.securityContext.privileged Set NGINX Exporter container's Security Context privileged
+  ## @param metrics.securityContext.readOnlyRootFilesystem Set NGINX Exporter container's Security Context readOnlyRootFilesystem
+  ## @param metrics.securityContext.allowPrivilegeEscalation Set NGINX Exporter container's Security Context allowPrivilegeEscalation
+  ## @param metrics.securityContext.capabilities.drop List of capabilities to be dropped
+  ## @param metrics.securityContext.seccompProfile.type Set NGINX Exporter container's Security Context seccomp profile
   ##
   securityContext:
-    enabled: false
-    seLinuxOptions: null
+    enabled: true
+    seLinuxOptions: {}
     runAsUser: 1001
+    runAsGroup: 1001
+    runAsNonRoot: true
+    privileged: false
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: ["ALL"]
+    seccompProfile:
+      type: "RuntimeDefault"
   ## Prometheus exporter service parameters
   ##
   service:
@@ -988,6 +1175,12 @@ metrics:
   ##     memory: 1024Mi
   ##
   resources: {}
+  ## @param metrics.fips.openssl Configure OpenSSL FIPS mode: '', 'restricted', 'relaxed', 'off'. If empty (""), 'global.defaultFips' would be used
+  ## @param metrics.fips.golang Configure Golang FIPS mode: '', 'restricted', 'relaxed', 'off'. If empty (""), 'global.defaultFips' would be used
+  ##
+  fips:
+    openssl: ""
+    golang: restricted
   ## Prometheus Operator ServiceMonitor configuration
   ##
   serviceMonitor:
@@ -997,6 +1190,9 @@ metrics:
     ## @param metrics.serviceMonitor.namespace Namespace in which Prometheus is running
     ##
     namespace: ""
+    ## @param metrics.serviceMonitor.tlsConfig [object] TLS configuration used for scrape endpoints used by Prometheus
+    ##
+    tlsConfig: {}
     ## @param metrics.serviceMonitor.jobLabel The name of the label on the target service to use as the job name in prometheus.
     ##
     jobLabel: ""
@@ -1013,7 +1209,7 @@ metrics:
     ##
     scrapeTimeout: ""
     ## @param metrics.serviceMonitor.selector Prometheus instance selector labels
-    ## ref: https://github.com/bitnami/charts/tree/main/bitnami/prometheus-operator#prometheus-configuration
+    ## ref: https://techdocs.broadcom.com/us/en/vmware-tanzu/bitnami-secure-images/bitnami-secure-images/services/bsi-app-doc/apps-charts-kube-prometheus-index.html#-additional-scrape-configurations
     ##
     ## selector:
     ##   prometheus: my-prometheus
@@ -1054,3 +1250,60 @@ metrics:
     ##       summary: Tomcat instance is down.
     ##
     rules: []
+  ## @param metrics.customLivenessProbe Override default metrics liveness probe
+  ##
+  customLivenessProbe: {}
+  ## NGINX metrics containers' liveness probe.
+  ## ref: https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#container-probes
+  ## @param metrics.livenessProbe.enabled Enable livenessProbe
+  ## @param metrics.livenessProbe.initialDelaySeconds Initial delay seconds for livenessProbe
+  ## @param metrics.livenessProbe.timeoutSeconds Timeout seconds for livenessProbe
+  ## @param metrics.livenessProbe.periodSeconds Period seconds for livenessProbe
+  ## @param metrics.livenessProbe.failureThreshold Failure threshold for livenessProbe
+  ## @param metrics.livenessProbe.successThreshold Success threshold for livenessProbe
+  ##
+  livenessProbe:
+    enabled: true
+    initialDelaySeconds: 30
+    timeoutSeconds: 5
+    periodSeconds: 10
+    failureThreshold: 2
+    successThreshold: 1
+  ## @param metrics.customReadinessProbe Override default metrics readiness probe
+  ##
+  customReadinessProbe: {}
+  ## NGINX metrics containers' readiness probe.
+  ## ref: https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#container-probes
+  ## @param metrics.readinessProbe.enabled Enable readinessProbe
+  ## @param metrics.readinessProbe.initialDelaySeconds Initial delay seconds for readinessProbe
+  ## @param metrics.readinessProbe.timeoutSeconds Timeout seconds for readinessProbe
+  ## @param metrics.readinessProbe.periodSeconds Period seconds for readinessProbe
+  ## @param metrics.readinessProbe.failureThreshold Failure threshold for readinessProbe
+  ## @param metrics.readinessProbe.successThreshold Success threshold for readinessProbe
+  ##
+  readinessProbe:
+    enabled: true
+    initialDelaySeconds: 5
+    timeoutSeconds: 3
+    periodSeconds: 30
+    failureThreshold: 2
+    successThreshold: 1
+  ## @param metrics.customStartupProbe Override default metrics startup probe
+  ##
+  customStartupProbe: {}
+  ## NGINX metrics containers' startup probe.
+  ## ref: https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#container-probes
+  ## @param metrics.startupProbe.enabled Enable startupProbe
+  ## @param metrics.startupProbe.initialDelaySeconds Initial delay seconds for startupProbe
+  ## @param metrics.startupProbe.timeoutSeconds Timeout seconds for startupProbe
+  ## @param metrics.startupProbe.periodSeconds Period seconds for startupProbe
+  ## @param metrics.startupProbe.failureThreshold Failure threshold for startupProbe
+  ## @param metrics.startupProbe.successThreshold Success threshold for startupProbe
+  ##
+  startupProbe:
+    enabled: false
+    initialDelaySeconds: 5
+    timeoutSeconds: 3
+    periodSeconds: 5
+    failureThreshold: 10
+    successThreshold: 1
